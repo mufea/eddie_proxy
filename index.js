@@ -135,6 +135,9 @@ function resolveModel(query = '') {
   if (cleanId.includes('fal')) {
     return { clientModel: cleanId, provider: 'fal', targetModel: registry['fal'].targetModel, apiKey: registry['fal'].apiKey };
   }
+  if (cleanId.includes('elevenlabs')) {
+    return { clientModel: cleanId, provider: 'elevenlabs', targetModel: registry['elevenlabs'].targetModel, apiKey: registry['elevenlabs'].apiKey };
+  }
   
   // Default fallback jika tidak dikenali sama sekali -> GPT
   return {
