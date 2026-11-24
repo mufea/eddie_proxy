@@ -18,7 +18,8 @@ function getApiKeys() {
     anthropic: process.env.ANTHROPIC_API_KEY || '',
     xai: process.env.XAI_API_KEY || '',
     stability: process.env.STABILITY_API_KEY || '',
-    fal: process.env.FAL_API_KEY || ''
+    fal: process.env.FAL_API_KEY || '',
+    elevenlabs: process.env.ELEVENLABS_API_KEY || ''
   };
 }
 
@@ -81,8 +82,13 @@ function getModelRegistry() {
     'fal': {
       provider: 'fal',
       apiKey: keys.fal
+    },
+      
+    // --- ELEVENLABS ---
+    'elevenlabs': {
+      provider: 'elevenlabs',
+      apiKey: keys.elevenlabs
     }
-    
   };
 }
 
