@@ -88,7 +88,7 @@ function getModelRegistry() {
     'elevenlabs': {
       provider: 'elevenlabs',
       apiKey: keys.elevenlabs
-    }
+    },
   };
 }
 
