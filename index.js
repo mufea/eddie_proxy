@@ -8,7 +8,6 @@ const PORT = process.env.PORT || 3000;
 
 app.set('trust proxy', 1);
 app.use(cors());
-// Limit 25MB penting untuk payload gambar Base64 (Vision & Image-to-Video)
 app.use(express.json({ limit: '25mb' }));
 
 app.use(
@@ -37,7 +36,31 @@ function getApiKeys() {
 }
 
 // ============================================================================
-// 2. DYNAMIC MODEL REGISTRY
+// 2. TOP-UP PACKAGES (Murni dari Render Environment Variables: TOPUP_PACK_1..5)
+// ============================================================================
+function getTopUpPackagesFromEnv() {
+  const packages = [];
+  for (let n = 1; n <= 5; n++) {
+    const name = (process.env[`TOPUP_PACK_${n}_NAME`] || '').trim();
+    const tokens = Number(process.env[`TOPUP_PACK_${n}_TOKENS`]);
+    const price = (process.env[`TOPUP_PACK_${n}_PRICE`] || '').trim();
+
+    if (name && Number.isFinite(tokens) && tokens > 0 && price) {
+      packages.push({
+        id: `pack_${n}`,
+        name,
+        tokens,
+        price,
+        description: (process.env[`TOPUP_PACK_${n}_DESC`] || '').trim(),
+        badge: (process.env[`TOPUP_PACK_${n}_BADGE`] || '').trim()
+      });
+    }
+  }
+  return packages;
+}
+
+// ============================================================================
+// 3. DYNAMIC MODEL REGISTRY
 // ============================================================================
 function getModelRegistry() {
   return {
@@ -120,19 +143,42 @@ function isAllowedFalUrl(rawUrl) {
 }
 
 // ============================================================================
-// 3. HEALTH CHECK & MODEL REGISTRY (TANPA MEMBOCORKAN API KEY)
+// 4. HEALTH CHECK, MODEL REGISTRY & TOP-UP PACKAGES (TANPA API KEY)
 // ============================================================================
 app.get('/', (req, res) => {
   res.json({
     status: 'online',
     service: 'Eddie AI Secure Proxy',
     supportedModels: Object.keys(getModelRegistry()),
+    topUpPackageCount: getTopUpPackagesFromEnv().length,
     timestamp: new Date().toISOString()
   });
 });
 
+app.get('/api/topup-packages', (req, res) => {
+  const packages = getTopUpPackagesFromEnv();
+  res.json({ success: true, count: packages.length, packages });
+});
+
 app.get('/api/keys', (req, res) => {
-  const modelQuery = (req.query.model || req.query.name || 'gpt').toString();
+  const modelQuery = (req.query.model || req.query.name || 'gpt').toString().trim();
+  const upperQuery = modelQuery.toUpperCase();
+
+  if (upperQuery === 'TOPUP_PACKAGES') {
+    const packages = getTopUpPackagesFromEnv();
+    return res.json({ success: true, count: packages.length, packages });
+  }
+
+  const packMatch = upperQuery.match(/^TOPUP_PACK_([1-5])$/);
+  if (packMatch) {
+    const targetId = `pack_${packMatch[1]}`;
+    const pkg = getTopUpPackagesFromEnv().find((p) => p.id === targetId);
+    if (!pkg) {
+      return res.status(404).json({ success: false, error: `Top-up package ${targetId} not configured.` });
+    }
+    return res.json({ success: true, ...pkg });
+  }
+
   const resolved = resolveModel(modelQuery);
   if (!resolved) {
     return res.status(404).json({ success: false, error: `Unknown model config: ${modelQuery}` });
@@ -173,7 +219,7 @@ app.get('/api/models', (req, res) => {
 });
 
 // ============================================================================
-// 4. CHAT & VISION PROXY (OpenAI, DeepSeek, Anthropic, xAI)
+// 5. CHAT & VISION PROXY (OpenAI, DeepSeek, Anthropic, xAI)
 // ============================================================================
 app.post('/api/chat', async (req, res) => {
   try {
@@ -265,7 +311,6 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const payload = { model, messages };
-    // Model reasoning OpenAI (o1/o3/o4/gpt-5) bisa menolak parameter temperature tertentu
     if (temperature !== undefined && !(provider === 'openai' && /^(o[134]|gpt-5)/i.test(model))) {
       payload.temperature = temperature;
     }
@@ -287,7 +332,7 @@ app.post('/api/chat', async (req, res) => {
 });
 
 // ============================================================================
-// 5. IMAGE PROXY (OpenAI, Fal.ai, Stability AI)
+// 6. IMAGE PROXY (OpenAI, Fal.ai, Stability AI)
 // ============================================================================
 async function handleOpenAiImage(req, res) {
   const keys = getApiKeys();
@@ -388,7 +433,7 @@ app.get('/api/image', async (req, res) => {
 });
 
 // ============================================================================
-// 6. VIDEO PROXY (Fal.ai Queue & OpenAI Sora)
+// 7. VIDEO PROXY (Fal.ai Queue & OpenAI Sora)
 // ============================================================================
 app.post('/api/video', async (req, res) => {
   try {
@@ -433,7 +478,6 @@ app.get('/api/video', async (req, res) => {
   }
 });
 
-// OpenAI Sora Video Endpoints
 app.post('/v1/videos', async (req, res) => {
   try {
     const keys = getApiKeys();
@@ -484,7 +528,7 @@ app.get('/v1/videos/:id/content', async (req, res) => {
 });
 
 // ============================================================================
-// 7. MUSIC PROXY (ElevenLabs)
+// 8. MUSIC PROXY (ElevenLabs)
 // ============================================================================
 app.post('/api/music', async (req, res) => {
   try {
@@ -506,10 +550,4 @@ app.post('/api/music', async (req, res) => {
     const buffer = Buffer.from(await upstream.arrayBuffer());
     return res.status(upstream.status).type(contentType).send(buffer);
   } catch (err) {
-    return res.status(500).json({ error: err.message || 'Music proxy error' });
-  }
-});
-
-app.listen(PORT, () => {
-  console.log(`[Proxy] Eddie AI Secure Proxy running on port ${PORT}`);
-});
+    return res.status(500)
