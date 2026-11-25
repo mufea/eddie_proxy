@@ -1,15 +1,28 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const rateLimit = require('express-rate-limit');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+app.set('trust proxy', 1);
 app.use(cors());
-app.use(express.json());
+// Limit 25MB penting untuk payload gambar Base64 (Vision & Image-to-Video)
+app.use(express.json({ limit: '25mb' }));
+
+app.use(
+  '/api/',
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false
+  })
+);
 
 // ============================================================================
-// 1. API KEYS (Diambil dari Render Environment Variables)
+// 1. API KEYS (Tetap aman di server Render, tidak pernah dikirim ke HP)
 // ============================================================================
 function getApiKeys() {
   return {
@@ -25,190 +38,478 @@ function getApiKeys() {
 
 // ============================================================================
 // 2. DYNAMIC MODEL REGISTRY
-// Memetakan 6 Model ID dari aplikasi Android ke engine resmi provider.
-// Nilai default akan otomatis tertimpa jika Anda mengisi Environment Variable di Render!
 // ============================================================================
 function getModelRegistry() {
-  const keys = getApiKeys();
-
   return {
-    // --- OPENAI ---
     'gpt': {
       provider: 'openai',
-      // Jika OPENAI_MODEL_GPT di Render diset, pakai itu. Kalau tidak, default ke 'gpt-4o'
-      targetModel: process.env.OPENAI_MODEL_GPT || 'gpt-4o',
-      apiKey: keys.openai
+      targetModel: process.env.OPENAI_MODEL_GPT || 'gpt-4o'
     },
     'gpt-mini': {
       provider: 'openai',
-      // Jika OPENAI_MODEL_GPT_MINI diset, pakai itu. Kalau tidak, default ke 'gpt-4o-mini'
-      targetModel: process.env.OPENAI_MODEL_GPT_MINI || 'gpt-4o-mini',
-      apiKey: keys.openai
+      targetModel: process.env.OPENAI_MODEL_GPT_MINI || 'gpt-4o-mini'
     },
-
-    // --- DEEPSEEK ---
     'deepseek': {
       provider: 'deepseek',
-      targetModel: process.env.DEEPSEEK_MODEL || 'deepseek-chat',
-      apiKey: keys.deepseek
+      targetModel: process.env.DEEPSEEK_MODEL || 'deepseek-chat'
     },
-
-    // --- ANTHROPIC ---
     'claude-opus': {
       provider: 'anthropic',
-      targetModel: process.env.ANTHROPIC_MODEL_OPUS || 'claude-3-opus-20240229',
-      apiKey: keys.anthropic
+      targetModel: process.env.ANTHROPIC_MODEL_OPUS || 'claude-3-opus-20240229'
     },
     'claude-sonet': {
       provider: 'anthropic',
-      targetModel: process.env.ANTHROPIC_MODEL_SONET || 'claude-3-7-sonnet-20250219',
-      apiKey: keys.anthropic
+      targetModel: process.env.ANTHROPIC_MODEL_SONET || 'claude-3-7-sonnet-20250219'
     },
-
-    // --- XAI (GROK) ---
     'grok': {
       provider: 'xai',
-      targetModel: process.env.XAI_MODEL_GROK || 'grok-beta',
-      apiKey: keys.xai
+      targetModel: process.env.XAI_MODEL_GROK || 'grok-beta'
     },
-
-    // --- STABILITY ---
-    'stability': {
-      provider: 'stability',
-      apiKey: keys.stability
-    },
-
-    // --- FAL ---
-    'fal': {
-      provider: 'fal',
-      apiKey: keys.fal
-    },
-      
-    // --- ELEVENLABS ---
-    'elevenlabs': {
-      provider: 'elevenlabs',
-      apiKey: keys.elevenlabs
-    },
+    'stability': { provider: 'stability', targetModel: 'core' },
+    'fal': { provider: 'fal', targetModel: 'fal-ai/flux/schnell' },
+    'elevenlabs': { provider: 'elevenlabs', targetModel: 'music_v2_5' }
   };
 }
 
-// ============================================================================
-// 3. HELPER RESOLVER
-// ============================================================================
 function resolveModel(query = '') {
   const registry = getModelRegistry();
-  const cleanId = query.toLowerCase().trim();
-
-  // 1. Pencocokan langsung (Exact Match)
-  if (registry[cleanId]) {
-    const item = registry[cleanId];
-    return {
-      clientModel: cleanId,
-      provider: item.provider,
-      targetModel: item.targetModel,
-      apiKey: item.apiKey
-    };
+  const cleanId = String(query).toLowerCase().trim();
+  if (!cleanId) {
+    return { clientModel: 'gpt', ...registry['gpt'] };
   }
-
-  // 2. Pencocokan cerdas / fleksibel (Fuzzy Match jika ada typo / legacy query)
-  if (cleanId.includes('mini')) {
-    return { clientModel: cleanId, provider: 'openai', targetModel: registry['gpt-mini'].targetModel, apiKey: registry['gpt-mini'].apiKey };
+  if (registry[cleanId]) {
+    return { clientModel: cleanId, ...registry[cleanId] };
+  }
+  if (cleanId.includes('gpt') && cleanId.includes('mini')) {
+    return { clientModel: cleanId, ...registry['gpt-mini'] };
   }
   if (cleanId.includes('gpt')) {
-    return { clientModel: cleanId, provider: 'openai', targetModel: registry['gpt'].targetModel, apiKey: registry['gpt'].apiKey };
+    return { clientModel: cleanId, ...registry['gpt'] };
   }
   if (cleanId.includes('opus')) {
-    return { clientModel: cleanId, provider: 'anthropic', targetModel: registry['claude-opus'].targetModel, apiKey: registry['claude-opus'].apiKey };
+    return { clientModel: cleanId, ...registry['claude-opus'] };
   }
   if (cleanId.includes('claude') || cleanId.includes('sonet') || cleanId.includes('sonnet')) {
-    return { clientModel: cleanId, provider: 'anthropic', targetModel: registry['claude-sonet'].targetModel, apiKey: registry['claude-sonet'].apiKey };
+    return { clientModel: cleanId, ...registry['claude-sonet'] };
   }
   if (cleanId.includes('deepseek')) {
-    return { clientModel: cleanId, provider: 'deepseek', targetModel: registry['deepseek'].targetModel, apiKey: registry['deepseek'].apiKey };
+    return { clientModel: cleanId, ...registry['deepseek'] };
   }
   if (cleanId.includes('grok')) {
-    return { clientModel: cleanId, provider: 'xai', targetModel: registry['grok'].targetModel, apiKey: registry['grok'].apiKey };
+    return { clientModel: cleanId, ...registry['grok'] };
   }
   if (cleanId.includes('stability')) {
-    return { clientModel: cleanId, provider: 'stability', targetModel: registry['stability'].targetModel, apiKey: registry['stability'].apiKey };
+    return { clientModel: cleanId, ...registry['stability'] };
   }
   if (cleanId.includes('fal')) {
-    return { clientModel: cleanId, provider: 'fal', targetModel: registry['fal'].targetModel, apiKey: registry['fal'].apiKey };
+    return { clientModel: cleanId, ...registry['fal'] };
   }
   if (cleanId.includes('elevenlabs')) {
-    return { clientModel: cleanId, provider: 'elevenlabs', targetModel: registry['elevenlabs'].targetModel, apiKey: registry['elevenlabs'].apiKey };
+    return { clientModel: cleanId, ...registry['elevenlabs'] };
   }
-  
-  // Default fallback jika tidak dikenali sama sekali -> GPT
-  return {
-    clientModel: cleanId || 'gpt',
-    provider: 'openai',
-    targetModel: registry['gpt'].targetModel,
-    apiKey: registry['gpt'].apiKey
-  };
+  return null;
+}
+
+function isAllowedFalUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && (parsed.hostname === 'queue.fal.run' || parsed.hostname === 'fal.run');
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================================
-// 4. ENDPOINT API
+// 3. HEALTH CHECK & MODEL REGISTRY (TANPA MEMBOCORKAN API KEY)
 // ============================================================================
-
-// Health check
 app.get('/', (req, res) => {
   res.json({
     status: 'online',
-    service: 'Eddie AI Dynamic Proxy',
+    service: 'Eddie AI Secure Proxy',
     supportedModels: Object.keys(getModelRegistry()),
     timestamp: new Date().toISOString()
   });
 });
 
-// Endpoint Utama yang dipanggil aplikasi Android:
-// GET /api/keys?model=gpt
-// GET /api/keys?model=claude-sonet
-// GET /api/keys?model=deepseek
 app.get('/api/keys', (req, res) => {
   const modelQuery = (req.query.model || req.query.name || 'gpt').toString();
   const resolved = resolveModel(modelQuery);
-
-  res.json({
-    success: true,
-    clientModel: resolved.clientModel,
-    provider: resolved.provider,
-    targetModel: resolved.targetModel, // <--- Ini ID resmi yang akan dipakai Android
-    modelId: resolved.targetModel,
-    apiKey: resolved.apiKey,
-    key: resolved.apiKey
-  });
-});
-
-// Endpoint Alternatif: GET /api/key/:model
-app.get('/api/key/:model', (req, res) => {
-  const resolved = resolveModel(req.params.model);
+  if (!resolved) {
+    return res.status(404).json({ success: false, error: `Unknown model config: ${modelQuery}` });
+  }
   res.json({
     success: true,
     clientModel: resolved.clientModel,
     provider: resolved.provider,
     targetModel: resolved.targetModel,
-    modelId: resolved.targetModel,
-    apiKey: resolved.apiKey,
-    key: resolved.apiKey
+    modelId: resolved.targetModel
   });
 });
 
-// Endpoint Sinkronisasi: Melihat status mapping semua model saat ini
-// GET /api/models
+app.get('/api/key/:model', (req, res) => {
+  const resolved = resolveModel(req.params.model);
+  if (!resolved) {
+    return res.status(404).json({ success: false, error: `Unknown model config: ${req.params.model}` });
+  }
+  res.json({
+    success: true,
+    clientModel: resolved.clientModel,
+    provider: resolved.provider,
+    targetModel: resolved.targetModel,
+    modelId: resolved.targetModel
+  });
+});
+
 app.get('/api/models', (req, res) => {
+  const keys = getApiKeys();
   const registry = getModelRegistry();
   const models = Object.entries(registry).map(([id, info]) => ({
-    id: id,
+    id,
     provider: info.provider,
     targetModel: info.targetModel,
-    hasKey: Boolean(info.apiKey && info.apiKey.length > 5)
+    configured: Boolean(keys[info.provider] && keys[info.provider].length > 5)
   }));
-
   res.json({ success: true, count: models.length, models });
 });
 
+// ============================================================================
+// 4. CHAT & VISION PROXY (OpenAI, DeepSeek, Anthropic, xAI)
+// ============================================================================
+app.post('/api/chat', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    const rawProvider = String(req.body.provider || 'openai').toLowerCase().trim();
+    const rawModel = String(req.body.model || '').trim();
+    const messages = Array.isArray(req.body.messages) ? req.body.messages : [];
+    const temperature = req.body.temperature;
+
+    const provider =
+      rawProvider === 'claude' || rawProvider === 'anthropic'
+        ? 'anthropic'
+        : rawProvider === 'deepseek'
+          ? 'deepseek'
+          : rawProvider === 'xai'
+            ? 'xai'
+            : 'openai';
+
+    const resolvedFromRegistry = resolveModel(rawModel || provider);
+    const model = rawModel || resolvedFromRegistry?.targetModel || 'gpt-4o-mini';
+
+    if (provider === 'anthropic') {
+      if (!keys.anthropic) return res.status(500).json({ error: { message: 'ANTHROPIC_API_KEY not configured on server.' } });
+
+      const systemParts = messages
+        .filter((m) => m.role === 'system')
+        .map((m) => (typeof m.content === 'string' ? m.content : ''))
+        .filter(Boolean);
+
+      const convertedMessages = messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => {
+          const role = m.role === 'assistant' ? 'assistant' : 'user';
+          if (!Array.isArray(m.content)) {
+            return { role, content: String(m.content || '') };
+          }
+          const blocks = m.content.map((part) => {
+            if (part.type === 'image_url' && part.image_url?.url?.startsWith('data:')) {
+              const match = part.image_url.url.match(/^data:([^;]+);base64,(.+)$/);
+              if (match) {
+                return {
+                  type: 'image',
+                  source: { type: 'base64', media_type: match[1], data: match[2] }
+                };
+              }
+            }
+            return { type: 'text', text: String(part.text || '') };
+          });
+          return { role, content: blocks };
+        });
+
+      const upstream = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'x-api-key': keys.anthropic,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 4096,
+          ...(systemParts.length ? { system: systemParts.join('\n\n') } : {}),
+          messages: convertedMessages
+        })
+      });
+
+      const data = await upstream.json();
+      if (!upstream.ok) return res.status(upstream.status).json(data);
+
+      const text = (data.content || [])
+        .filter((c) => c.type === 'text')
+        .map((c) => c.text)
+        .join('\n');
+
+      return res.json({
+        choices: [{ message: { role: 'assistant', content: text } }]
+      });
+    }
+
+    const endpointMap = {
+      openai: { url: 'https://api.openai.com/v1/chat/completions', key: keys.openai },
+      deepseek: { url: 'https://api.deepseek.com/chat/completions', key: keys.deepseek },
+      xai: { url: 'https://api.x.ai/v1/chat/completions', key: keys.xai }
+    };
+
+    const target = endpointMap[provider];
+    if (!target.key) {
+      return res.status(500).json({ error: { message: `${provider.toUpperCase()} API key not configured on server.` } });
+    }
+
+    const payload = { model, messages };
+    // Model reasoning OpenAI (o1/o3/o4/gpt-5) bisa menolak parameter temperature tertentu
+    if (temperature !== undefined && !(provider === 'openai' && /^(o[134]|gpt-5)/i.test(model))) {
+      payload.temperature = temperature;
+    }
+
+    const upstream = await fetch(target.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${target.key}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const textBody = await upstream.text();
+    res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    res.status(500).json({ error: { message: err.message || 'Chat proxy error' } });
+  }
+});
+
+// ============================================================================
+// 5. IMAGE PROXY (OpenAI, Fal.ai, Stability AI)
+// ============================================================================
+async function handleOpenAiImage(req, res) {
+  const keys = getApiKeys();
+  if (!keys.openai) return res.status(500).json({ error: { message: 'OPENAI_API_KEY not configured on server.' } });
+
+  const { provider, ...payload } = req.body || {};
+  const upstream = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${keys.openai}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload)
+  });
+
+  const textBody = await upstream.text();
+  return res.status(upstream.status).type('application/json').send(textBody);
+}
+
+app.post('/v1/images/generations', async (req, res) => {
+  try {
+    return await handleOpenAiImage(req, res);
+  } catch (err) {
+    return res.status(500).json({ error: { message: err.message } });
+  }
+});
+
+app.post('/api/image', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    const provider = String(req.body?.provider || '').toLowerCase().trim();
+
+    if (provider === 'openai') {
+      return await handleOpenAiImage(req, res);
+    }
+
+    if (provider === 'stability') {
+      if (!keys.stability) return res.status(500).json({ error: 'STABILITY_API_KEY not configured on server.' });
+      const endpoint = String(req.body.endpoint || 'core').replace(/[^a-z0-9_-]/gi, '');
+      const form = new FormData();
+      form.append('prompt', String(req.body.prompt || ''));
+      form.append('output_format', String(req.body.output_format || 'png'));
+      form.append('aspect_ratio', String(req.body.aspect_ratio || '1:1'));
+      if (endpoint === 'sd3') {
+        if (req.body.model) form.append('model', String(req.body.model));
+        form.append('mode', String(req.body.mode || 'text-to-image'));
+      }
+
+      const upstream = await fetch(`https://api.stability.ai/v2beta/stable-image/generate/${endpoint}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${keys.stability}`,
+          Accept: 'application/json'
+        },
+        body: form
+      });
+      const textBody = await upstream.text();
+      return res.status(upstream.status).type('application/json').send(textBody);
+    }
+
+    // Default: Fal.ai
+    if (!keys.fal) return res.status(500).json({ error: 'FAL_API_KEY not configured on server.' });
+    const { provider: _p, model, ...falPayload } = req.body || {};
+    const cleanModel = String(model || 'fal-ai/flux/schnell').replace(/^\/+|\/+$/g, '');
+    const baseFal = falPayload.sync_mode ? 'https://fal.run' : 'https://queue.fal.run';
+
+    const upstream = await fetch(`${baseFal}/${cleanModel}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${keys.fal}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(falPayload)
+    });
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Image proxy error' });
+  }
+});
+
+app.get('/api/image', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    const statusUrl = String(req.query.statusUrl || '');
+    if (!keys.fal) return res.status(500).json({ error: 'FAL_API_KEY not configured on server.' });
+    if (!isAllowedFalUrl(statusUrl)) {
+      return res.status(400).json({ error: 'Invalid statusUrl host.' });
+    }
+    const upstream = await fetch(statusUrl, {
+      headers: { Authorization: `Key ${keys.fal}` }
+    });
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// 6. VIDEO PROXY (Fal.ai Queue & OpenAI Sora)
+// ============================================================================
+app.post('/api/video', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    if (!keys.fal) return res.status(500).json({ error: 'FAL_API_KEY not configured on server.' });
+    const { provider: _p, model, ...falPayload } = req.body || {};
+    const cleanModel = String(model || '').replace(/^\/+|\/+$/g, '');
+    if (!cleanModel || cleanModel.includes('..')) {
+      return res.status(400).json({ error: 'Invalid Fal model path.' });
+    }
+
+    const upstream = await fetch(`https://queue.fal.run/${cleanModel}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Key ${keys.fal}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(falPayload)
+    });
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Video proxy error' });
+  }
+});
+
+app.get('/api/video', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    const statusUrl = String(req.query.statusUrl || '');
+    if (!keys.fal) return res.status(500).json({ error: 'FAL_API_KEY not configured on server.' });
+    if (!isAllowedFalUrl(statusUrl)) {
+      return res.status(400).json({ error: 'Invalid statusUrl host.' });
+    }
+    const upstream = await fetch(statusUrl, {
+      headers: { Authorization: `Key ${keys.fal}` }
+    });
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// OpenAI Sora Video Endpoints
+app.post('/v1/videos', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    if (!keys.openai) return res.status(500).json({ error: 'OPENAI_API_KEY not configured on server.' });
+    const { provider: _p, ...payload } = req.body || {};
+    const upstream = await fetch('https://api.openai.com/v1/videos', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${keys.openai}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/v1/videos/:id', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    if (!keys.openai) return res.status(500).json({ error: 'OPENAI_API_KEY not configured on server.' });
+    const upstream = await fetch(`https://api.openai.com/v1/videos/${encodeURIComponent(req.params.id)}`, {
+      headers: { Authorization: `Bearer ${keys.openai}` }
+    });
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/v1/videos/:id/content', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    if (!keys.openai) return res.status(500).json({ error: 'OPENAI_API_KEY not configured on server.' });
+    const upstream = await fetch(`https://api.openai.com/v1/videos/${encodeURIComponent(req.params.id)}/content`, {
+      headers: { Authorization: `Bearer ${keys.openai}` }
+    });
+    const contentType = upstream.headers.get('content-type') || 'video/mp4';
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    return res.status(upstream.status).type(contentType).send(buffer);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// 7. MUSIC PROXY (ElevenLabs)
+// ============================================================================
+app.post('/api/music', async (req, res) => {
+  try {
+    const keys = getApiKeys();
+    if (!keys.elevenlabs) return res.status(500).json({ error: 'ELEVENLABS_API_KEY not configured on server.' });
+    const { provider: _p, ...payload } = req.body || {};
+
+    const upstream = await fetch('https://api.elevenlabs.io/v1/music?output_format=mp3_44100_128', {
+      method: 'POST',
+      headers: {
+        'xi-api-key': keys.elevenlabs,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg, application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    return res.status(upstream.status).type(contentType).send(buffer);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Music proxy error' });
+  }
+});
+
 app.listen(PORT, () => {
-  console.log(`[Proxy] Eddie AI Dynamic Proxy running on port ${PORT}`);
+  console.log(`[Proxy] Eddie AI Secure Proxy running on port ${PORT}`);
 });
