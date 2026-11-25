@@ -550,4 +550,10 @@ app.post('/api/music', async (req, res) => {
     const buffer = Buffer.from(await upstream.arrayBuffer());
     return res.status(upstream.status).type(contentType).send(buffer);
   } catch (err) {
-    return res.status(500)
+    return res.status(500).json({ error: err.message || 'Music proxy error' });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`[Proxy] Eddie AI Secure Proxy running on port ${PORT}`);
+});
