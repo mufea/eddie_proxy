@@ -60,37 +60,47 @@ function getTopUpPackagesFromEnv() {
 }
 
 // ============================================================================
-// 3. DYNAMIC MODEL REGISTRY
+// 3. DYNAMIC MODEL REGISTRY (Mendukung ID, Deskripsi, dan Harga Token)
 // ============================================================================
+function buildModelEntry(provider, envPrefix, defaultModel) {
+  const rawTarget = (process.env[envPrefix] || defaultModel).trim();
+  // Mendukung format pipe opsional pada value utama: "model-id|deskripsi|harga"
+  const parts = rawTarget.includes('|') ? rawTarget.split('|').map((s) => s.trim()) : [];
+
+  const targetModel = parts.length > 0 ? (parts[0] || defaultModel) : rawTarget;
+  const description = (
+    process.env[`${envPrefix}_DESC`] ||
+    process.env[`${envPrefix}_DESCRIPTION`] ||
+    parts[1] ||
+    ''
+  ).trim();
+  const costPer250Words = (
+    process.env[`${envPrefix}_COST_250`] ||
+    process.env[`${envPrefix}_COST`] ||
+    process.env[`${envPrefix}_PRICE`] ||
+    parts[2] ||
+    ''
+  ).trim();
+
+  return {
+    provider,
+    targetModel,
+    description,
+    costPer250Words
+  };
+}
+
 function getModelRegistry() {
   return {
-    'gpt': {
-      provider: 'openai',
-      targetModel: process.env.OPENAI_MODEL_GPT || 'gpt-4o'
-    },
-    'gpt-mini': {
-      provider: 'openai',
-      targetModel: process.env.OPENAI_MODEL_GPT_MINI || 'gpt-4o-mini'
-    },
-    'deepseek': {
-      provider: 'deepseek',
-      targetModel: process.env.DEEPSEEK_MODEL || 'deepseek-chat'
-    },
-    'claude-opus': {
-      provider: 'anthropic',
-      targetModel: process.env.ANTHROPIC_MODEL_OPUS || 'claude-3-opus-20240229'
-    },
-    'claude-sonet': {
-      provider: 'anthropic',
-      targetModel: process.env.ANTHROPIC_MODEL_SONET || 'claude-3-7-sonnet-20250219'
-    },
-    'grok': {
-      provider: 'xai',
-      targetModel: process.env.XAI_MODEL_GROK || 'grok-beta'
-    },
-    'stability': { provider: 'stability', targetModel: 'core' },
-    'fal': { provider: 'fal', targetModel: 'fal-ai/flux/schnell' },
-    'elevenlabs': { provider: 'elevenlabs', targetModel: 'music_v2_5' }
+    'gpt': buildModelEntry('openai', 'OPENAI_MODEL_GPT', 'gpt-4o'),
+    'gpt-mini': buildModelEntry('openai', 'OPENAI_MODEL_GPT_MINI', 'gpt-4o-mini'),
+    'deepseek': buildModelEntry('deepseek', 'DEEPSEEK_MODEL', 'deepseek-chat'),
+    'claude-opus': buildModelEntry('anthropic', 'ANTHROPIC_MODEL_OPUS', 'claude-3-opus-20240229'),
+    'claude-sonet': buildModelEntry('anthropic', 'ANTHROPIC_MODEL_SONET', 'claude-3-7-sonnet-20250219'),
+    'grok': buildModelEntry('xai', 'XAI_MODEL_GROK', 'grok-beta'),
+    'stability': { provider: 'stability', targetModel: 'core', description: '', costPer250Words: '' },
+    'fal': { provider: 'fal', targetModel: 'fal-ai/flux/schnell', description: '', costPer250Words: '' },
+    'elevenlabs': { provider: 'elevenlabs', targetModel: 'music_v2_5', description: '', costPer250Words: '' }
   };
 }
 
@@ -188,7 +198,9 @@ app.get('/api/keys', (req, res) => {
     clientModel: resolved.clientModel,
     provider: resolved.provider,
     targetModel: resolved.targetModel,
-    modelId: resolved.targetModel
+    modelId: resolved.targetModel,
+    description: resolved.description || '',
+    costPer250Words: resolved.costPer250Words || ''
   });
 });
 
@@ -202,7 +214,9 @@ app.get('/api/key/:model', (req, res) => {
     clientModel: resolved.clientModel,
     provider: resolved.provider,
     targetModel: resolved.targetModel,
-    modelId: resolved.targetModel
+    modelId: resolved.targetModel,
+    description: resolved.description || '',
+    costPer250Words: resolved.costPer250Words || ''
   });
 });
 
@@ -213,6 +227,8 @@ app.get('/api/models', (req, res) => {
     id,
     provider: info.provider,
     targetModel: info.targetModel,
+    description: info.description || '',
+    costPer250Words: info.costPer250Words || '',
     configured: Boolean(keys[info.provider] && keys[info.provider].length > 5)
   }));
   res.json({ success: true, count: models.length, models });
@@ -239,7 +255,8 @@ app.post('/api/chat', async (req, res) => {
             : 'openai';
 
     const resolvedFromRegistry = resolveModel(rawModel || provider);
-    const model = rawModel || resolvedFromRegistry?.targetModel || 'gpt-4o-mini';
+    const chosenModel = rawModel || resolvedFromRegistry?.targetModel || 'gpt-4o-mini';
+    const model = chosenModel.split('|')[0].trim();
 
     if (provider === 'anthropic') {
       if (!keys.anthropic) return res.status(500).json({ error: { message: 'ANTHROPIC_API_KEY not configured on server.' } });
@@ -311,7 +328,7 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const payload = { model, messages };
-    if (temperature !== undefined && !(provider === 'openai' && /^(o[134]|gpt-5)/i.test(model))) {
+    if (temperature !== undefined && !(provider === 'openai' && /^(o[134]|gpt-[56])/i.test(model))) {
       payload.temperature = temperature;
     }
 
