@@ -101,6 +101,10 @@ function getModelRegistry() {
       provider: 'xai',
       targetModel: process.env.XAI_MODEL_GROK || 'grok-beta'
     },
+    'elevenlabs-tts': {
+      provider: 'elevenlabs',
+      targetModel: process.env.ELEVENLABS_TTS_MODEL || 'eleven_multilingual_v2'
+    },
     'stability': { provider: 'stability', targetModel: 'core' },
     'fal': { provider: 'fal', targetModel: 'fal-ai/flux/schnell' },
     'elevenlabs': { provider: 'elevenlabs', targetModel: 'music_v2_5' }
@@ -664,6 +668,90 @@ app.post('/api/music', async (req, res) => {
     return res.status(500).json({ error: err.message || 'Music proxy error' });
   }
 });
+
+// ============================================================================
+// 9. TEXT-TO-SPEECH & VOICE LIBRARY PROXY (ElevenLabs)
+// ============================================================================
+async function handleElevenLabsVoices(req, res) {
+  try {
+    const keys = getApiKeys();
+    if (!keys.elevenlabs) {
+      return res.status(500).json({ error: 'ELEVENLABS_API_KEY not configured on server.' });
+    }
+
+    const upstream = await fetch('https://api.elevenlabs.io/v1/voices', {
+      method: 'GET',
+      headers: {
+        'xi-api-key': keys.elevenlabs,
+        Accept: 'application/json'
+      }
+    });
+
+    const textBody = await upstream.text();
+    return res.status(upstream.status).type('application/json').send(textBody);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'ElevenLabs voices proxy error' });
+  }
+}
+
+app.get('/api/tts/voices', handleElevenLabsVoices);
+app.get('/api/voices', handleElevenLabsVoices);
+
+async function handleElevenLabsTts(req, res) {
+  try {
+    const keys = getApiKeys();
+    if (!keys.elevenlabs) {
+      return res.status(500).json({ error: 'ELEVENLABS_API_KEY not configured on server.' });
+    }
+
+    const body = req.body || {};
+    const rawVoiceId = req.params.voiceId || body.voice_id || body.voice || body.voiceId || 'CwhRBWXzGAHq8TQ4Fs17';
+    const voiceId = String(rawVoiceId).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!voiceId) {
+      return res.status(400).json({ error: 'Invalid voice_id.' });
+    }
+
+    const text = String(body.text || body.input || '').trim();
+    if (!text) {
+      return res.status(400).json({ error: 'Text is required for TTS.' });
+    }
+
+    const outputFormat = String(req.query.output_format || body.output_format || 'mp3_44100_128')
+      .replace(/[^a-zA-Z0-9_]/g, '');
+    const modelId = String(body.model_id || body.model || process.env.ELEVENLABS_TTS_MODEL || 'eleven_multilingual_v2').trim();
+
+    const elevenLabsPayload = {
+      text,
+      model_id: modelId,
+      ...(body.voice_settings && typeof body.voice_settings === 'object' ? { voice_settings: body.voice_settings } : {}),
+      ...(body.language_code ? { language_code: String(body.language_code).trim() } : {})
+    };
+
+    const upstream = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${encodeURIComponent(outputFormat)}`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': keys.elevenlabs,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg, application/json'
+        },
+        body: JSON.stringify(elevenLabsPayload)
+      }
+    );
+
+    const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    return res.status(upstream.status).type(contentType).send(buffer);
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'TTS proxy error' });
+  }
+}
+
+app.post('/api/tts', handleElevenLabsTts);
+app.post('/api/text-to-speech', handleElevenLabsTts);
+app.post('/api/text-to-speech/:voiceId', handleElevenLabsTts);
+app.post('/api/elevenlabs/tts', handleElevenLabsTts);
 
 app.listen(PORT, () => {
   console.log(`[Proxy] Eddie AI Secure Proxy running on port ${PORT}`);
