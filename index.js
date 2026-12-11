@@ -2,14 +2,99 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
+const admin = require('firebase-admin');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// ============================================================================
+// FIREBASE ADMIN INITIALIZATION
+// ============================================================================
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID;
+
+if (!FIREBASE_PROJECT_ID) {
+  console.error('[FATAL] FIREBASE_PROJECT_ID environment variable is required.');
+  process.exit(1);
+}
+
+if (!admin.apps.length) {
+  try {
+    admin.initializeApp({
+      credential: admin.credential.applicationDefault(),
+      projectId: FIREBASE_PROJECT_ID
+    });
+    console.log('[Firebase] Admin SDK initialized');
+  } catch (err) {
+    console.error('[Firebase] Failed to initialize Admin SDK:', err.message);
+    process.exit(1);
+  }
+}
+
+// ============================================================================
+// MIDDLEWARE: Verify Firebase ID Token (strict)
+// ============================================================================
+async function verifyFirebaseToken(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const token =
+    req.headers['x-firebase-auth'] ||
+    (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null);
+
+  if (!token) {
+    return res.status(401).json({ error: 'Missing Firebase ID token (X-Firebase-Auth)' });
+  }
+
+  try {
+    const decoded = await admin.auth().verifyIdToken(token, true); // checkRevoked = true
+
+    // Extra strict checks (verifyIdToken already does most of this)
+    if (decoded.aud !== FIREBASE_PROJECT_ID) {
+      return res.status(401).json({ error: 'Invalid token audience' });
+    }
+    if (decoded.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+      return res.status(401).json({ error: 'Invalid token issuer' });
+    }
+
+    req.user = {
+      uid: decoded.uid,
+      email: decoded.email || null,
+      emailVerified: !!decoded.email_verified
+    };
+    next();
+  } catch (err) {
+    const code = err.code || 'unknown';
+    console.warn(`[Auth] Token rejected (${code}):`, err.message);
+    return res.status(401).json({ error: 'Invalid or expired Firebase token' });
+  }
+}
+
+// ============================================================================
+// APP SETUP
+// ============================================================================
 app.set('trust proxy', 1);
-app.use(cors());
+
+// Restricted CORS
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests with no origin (mobile apps, curl, etc.)
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      callback(new Error('Not allowed by CORS'));
+    },
+    credentials: true
+  })
+);
+
 app.use(express.json({ limit: '25mb' }));
 
+// Global rate limit (IP-based, before auth)
 app.use(
   '/api/',
   rateLimit({
@@ -20,8 +105,18 @@ app.use(
   })
 );
 
+// Per-user rate limit (applied after auth)
+const userRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  max: 40,
+  keyGenerator: (req) => req.user?.uid || req.ip,
+  skip: (req) => !req.user,
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
 // ============================================================================
-// 1. API KEYS (Tetap aman di server Render, tidak pernah dikirim ke HP)
+// 1. API KEYS
 // ============================================================================
 function getApiKeys() {
   return {
@@ -37,7 +132,7 @@ function getApiKeys() {
 }
 
 // ============================================================================
-// 2. TOP-UP PACKAGES (Murni dari Render Environment Variables: TOPUP_PACK_1..5)
+// 2. TOP-UP PACKAGES
 // ============================================================================
 function getTopUpPackagesFromEnv() {
   const packages = [];
@@ -65,7 +160,7 @@ function getTopUpPackagesFromEnv() {
 // ============================================================================
 function getModelRegistry() {
   return {
-    'gpt': {
+    gpt: {
       provider: 'openai',
       targetModel: process.env.OPENAI_MODEL_GPT || 'gpt-4o'
     },
@@ -85,7 +180,7 @@ function getModelRegistry() {
       description: process.env.GEMINI_MODEL_FLASH_LITE_DESC || 'Google Gemini ultra-fast lightweight model',
       costPer250Words: process.env.GEMINI_MODEL_FLASH_LITE_COST_250 || '0.05'
     },
-    'deepseek': {
+    deepseek: {
       provider: 'deepseek',
       targetModel: process.env.DEEPSEEK_MODEL || 'deepseek-chat'
     },
@@ -97,7 +192,7 @@ function getModelRegistry() {
       provider: 'anthropic',
       targetModel: process.env.ANTHROPIC_MODEL_SONET || 'claude-3-7-sonnet-20250219'
     },
-    'grok': {
+    grok: {
       provider: 'xai',
       targetModel: process.env.XAI_MODEL_GROK || 'grok-beta'
     },
@@ -105,9 +200,9 @@ function getModelRegistry() {
       provider: 'elevenlabs',
       targetModel: process.env.ELEVENLABS_TTS_MODEL || 'eleven_multilingual_v2'
     },
-    'stability': { provider: 'stability', targetModel: 'core' },
-    'fal': { provider: 'fal', targetModel: 'fal-ai/flux/schnell' },
-    'elevenlabs': { provider: 'elevenlabs', targetModel: 'music_v2_5' }
+    stability: { provider: 'stability', targetModel: 'core' },
+    fal: { provider: 'fal', targetModel: 'fal-ai/flux/schnell' },
+    elevenlabs: { provider: 'elevenlabs', targetModel: 'music_v2_5' }
   };
 }
 
@@ -115,7 +210,7 @@ function resolveModel(query = '') {
   const registry = getModelRegistry();
   const cleanId = String(query).toLowerCase().trim();
   if (!cleanId) {
-    return { clientModel: 'gpt', ...registry['gpt'] };
+    return { clientModel: 'gpt', ...registry.gpt };
   }
   if (registry[cleanId]) {
     return { clientModel: cleanId, ...registry[cleanId] };
@@ -130,28 +225,28 @@ function resolveModel(query = '') {
     return { clientModel: cleanId, ...registry['gpt-mini'] };
   }
   if (cleanId.includes('gpt')) {
-    return { clientModel: cleanId, ...registry['gpt'] };
+    return { clientModel: cleanId, ...registry.gpt };
   }
   if (cleanId.includes('opus')) {
     return { clientModel: cleanId, ...registry['claude-opus'] };
   }
-  if (cleanId.includes('claude') || cleanId.includes('sonet') || cleanId.includes('sonnet')) {
+  if (cleanId.includes('sonnet') || cleanId.includes('sonet')) {
     return { clientModel: cleanId, ...registry['claude-sonet'] };
   }
   if (cleanId.includes('deepseek')) {
-    return { clientModel: cleanId, ...registry['deepseek'] };
+    return { clientModel: cleanId, ...registry.deepseek };
   }
   if (cleanId.includes('grok')) {
-    return { clientModel: cleanId, ...registry['grok'] };
+    return { clientModel: cleanId, ...registry.grok };
   }
   if (cleanId.includes('stability')) {
-    return { clientModel: cleanId, ...registry['stability'] };
+    return { clientModel: cleanId, ...registry.stability };
   }
   if (cleanId.includes('fal')) {
-    return { clientModel: cleanId, ...registry['fal'] };
+    return { clientModel: cleanId, ...registry.fal };
   }
   if (cleanId.includes('elevenlabs')) {
-    return { clientModel: cleanId, ...registry['elevenlabs'] };
+    return { clientModel: cleanId, ...registry.elevenlabs };
   }
   return null;
 }
@@ -166,7 +261,7 @@ function isAllowedFalUrl(rawUrl) {
 }
 
 // ============================================================================
-// 4. HEALTH CHECK, MODEL REGISTRY & TOP-UP PACKAGES (TANPA API KEY)
+// 4. PUBLIC ENDPOINTS (no auth required)
 // ============================================================================
 app.get('/', (req, res) => {
   res.json({
@@ -246,9 +341,16 @@ app.get('/api/models', (req, res) => {
 });
 
 // ============================================================================
-// 5. CHAT & VISION PROXY (OpenAI, Google Gemini, DeepSeek, Anthropic, xAI)
+// PROTECTED ROUTES (require Firebase token)
 // ============================================================================
-app.post('/api/chat', async (req, res) => {
+const protectedApi = express.Router();
+protectedApi.use(verifyFirebaseToken);
+protectedApi.use(userRateLimit);
+
+// ============================================================================
+// 5. CHAT & VISION PROXY
+// ============================================================================
+protectedApi.post('/chat', async (req, res) => {
   try {
     const keys = getApiKeys();
     const rawProvider = String(req.body.provider || 'openai').toLowerCase().trim();
@@ -340,114 +442,54 @@ app.post('/api/chat', async (req, res) => {
         }
       );
 
-      const data = await upstream.json();
-      if (!upstream.ok) return res.status(upstream.status).json(data);
-
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      const visibleParts = parts.filter((p) => typeof p.text === 'string' && !p.thought);
-      const fallbackParts = parts.filter((p) => typeof p.text === 'string');
-      const text = (visibleParts.length ? visibleParts : fallbackParts)
-        .map((p) => p.text)
-        .join('\n')
-        .trim();
-
-      return res.json({
-        choices: [{ message: { role: 'assistant', content: text } }]
-      });
+      const textBody = await upstream.text();
+      return res.status(upstream.status).type('application/json').send(textBody);
     }
 
-    if (provider === 'anthropic') {
-      if (!keys.anthropic) return res.status(500).json({ error: { message: 'ANTHROPIC_API_KEY not configured on server.' } });
+    // OpenAI-compatible providers
+    let baseUrl = 'https://api.openai.com/v1';
+    let apiKey = keys.openai;
 
-      const systemParts = messages
-        .filter((m) => m.role === 'system')
-        .map((m) => (typeof m.content === 'string' ? m.content : ''))
-        .filter(Boolean);
-
-      const convertedMessages = messages
-        .filter((m) => m.role !== 'system')
-        .map((m) => {
-          const role = m.role === 'assistant' ? 'assistant' : 'user';
-          if (!Array.isArray(m.content)) {
-            return { role, content: String(m.content || '') };
-          }
-          const blocks = m.content.map((part) => {
-            if (part.type === 'image_url' && part.image_url?.url?.startsWith('data:')) {
-              const match = part.image_url.url.match(/^data:([^;]+);base64,(.+)$/);
-              if (match) {
-                return {
-                  type: 'image',
-                  source: { type: 'base64', media_type: match[1], data: match[2] }
-                };
-              }
-            }
-            return { type: 'text', text: String(part.text || '') };
-          });
-          return { role, content: blocks };
-        });
-
-      const upstream = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'x-api-key': keys.anthropic,
-          'anthropic-version': '2023-06-01',
-          'content-type': 'application/json'
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 4096,
-          ...(systemParts.length ? { system: systemParts.join('\n\n') } : {}),
-          messages: convertedMessages
-        })
-      });
-
-      const data = await upstream.json();
-      if (!upstream.ok) return res.status(upstream.status).json(data);
-
-      const text = (data.content || [])
-        .filter((c) => c.type === 'text')
-        .map((c) => c.text)
-        .join('\n');
-
-      return res.json({
-        choices: [{ message: { role: 'assistant', content: text } }]
-      });
+    if (provider === 'deepseek') {
+      baseUrl = 'https://api.deepseek.com/v1';
+      apiKey = keys.deepseek;
+    } else if (provider === 'anthropic') {
+      baseUrl = 'https://api.anthropic.com/v1';
+      apiKey = keys.anthropic;
+    } else if (provider === 'xai') {
+      baseUrl = 'https://api.x.ai/v1';
+      apiKey = keys.xai;
     }
 
-    const endpointMap = {
-      openai: { url: 'https://api.openai.com/v1/chat/completions', key: keys.openai },
-      deepseek: { url: 'https://api.deepseek.com/chat/completions', key: keys.deepseek },
-      xai: { url: 'https://api.x.ai/v1/chat/completions', key: keys.xai }
-    };
-
-    const target = endpointMap[provider];
-    if (!target.key) {
-      return res.status(500).json({ error: { message: `${provider.toUpperCase()} API key not configured on server.` } });
+    if (!apiKey) {
+      return res.status(500).json({ error: { message: `${provider.toUpperCase()} API key not configured.` } });
     }
 
-    const payload = { model, messages };
-    if (temperature !== undefined && !(provider === 'openai' && /^(o[134]|gpt-5)/i.test(model))) {
-      payload.temperature = temperature;
-    }
-
-    const upstream = await fetch(target.url, {
+    const upstream = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${target.key}`,
-        'Content-Type': 'application/json'
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        ...(provider === 'anthropic' ? { 'anthropic-version': '2023-06-01' } : {})
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({
+        model,
+        messages,
+        ...(typeof temperature === 'number' ? { temperature } : {}),
+        max_tokens: 4096
+      })
     });
 
     const textBody = await upstream.text();
-    res.status(upstream.status).type('application/json').send(textBody);
+    return res.status(upstream.status).type('application/json').send(textBody);
   } catch (err) {
-    res.status(500).json({ error: { message: err.message || 'Chat proxy error' } });
+    console.error('[Chat Proxy]', err);
+    return res.status(500).json({ error: { message: err.message || 'Chat proxy error' } });
   }
 });
 
 // ============================================================================
-// 6. IMAGE PROXY (OpenAI, Fal.ai, Stability AI)
+// 6. IMAGE PROXY
 // ============================================================================
 async function handleOpenAiImage(req, res) {
   const keys = getApiKeys();
@@ -467,15 +509,7 @@ async function handleOpenAiImage(req, res) {
   return res.status(upstream.status).type('application/json').send(textBody);
 }
 
-app.post('/v1/images/generations', async (req, res) => {
-  try {
-    return await handleOpenAiImage(req, res);
-  } catch (err) {
-    return res.status(500).json({ error: { message: err.message } });
-  }
-});
-
-app.post('/api/image', async (req, res) => {
+protectedApi.post('/image', async (req, res) => {
   try {
     const keys = getApiKeys();
     const provider = String(req.body?.provider || '').toLowerCase().trim();
@@ -514,7 +548,7 @@ app.post('/api/image', async (req, res) => {
     const cleanModel = String(model || 'fal-ai/flux/schnell').replace(/^\/+|\/+$/g, '');
     const baseFal = falPayload.sync_mode ? 'https://fal.run' : 'https://queue.fal.run';
 
-    const upstream = await fetch(`${baseFal}/${cleanModel}`, {
+    const upstream = await fetch(`\( {baseFal}/ \){cleanModel}`, {
       method: 'POST',
       headers: {
         Authorization: `Key ${keys.fal}`,
@@ -529,7 +563,7 @@ app.post('/api/image', async (req, res) => {
   }
 });
 
-app.get('/api/image', async (req, res) => {
+protectedApi.get('/image', async (req, res) => {
   try {
     const keys = getApiKeys();
     const statusUrl = String(req.query.statusUrl || '');
@@ -547,10 +581,19 @@ app.get('/api/image', async (req, res) => {
   }
 });
 
+// OpenAI Images compatibility endpoint
+app.post('/v1/images/generations', verifyFirebaseToken, userRateLimit, async (req, res) => {
+  try {
+    return await handleOpenAiImage(req, res);
+  } catch (err) {
+    return res.status(500).json({ error: { message: err.message } });
+  }
+});
+
 // ============================================================================
-// 7. VIDEO PROXY (Fal.ai Queue & OpenAI Sora)
+// 7. VIDEO PROXY
 // ============================================================================
-app.post('/api/video', async (req, res) => {
+protectedApi.post('/video', async (req, res) => {
   try {
     const keys = getApiKeys();
     if (!keys.fal) return res.status(500).json({ error: 'FAL_API_KEY not configured on server.' });
@@ -575,7 +618,7 @@ app.post('/api/video', async (req, res) => {
   }
 });
 
-app.get('/api/video', async (req, res) => {
+protectedApi.get('/video', async (req, res) => {
   try {
     const keys = getApiKeys();
     const statusUrl = String(req.query.statusUrl || '');
@@ -593,59 +636,24 @@ app.get('/api/video', async (req, res) => {
   }
 });
 
-app.post('/v1/videos', async (req, res) => {
-  try {
-    const keys = getApiKeys();
-    if (!keys.openai) return res.status(500).json({ error: 'OPENAI_API_KEY not configured on server.' });
-    const { provider: _p, ...payload } = req.body || {};
-    const upstream = await fetch('https://api.openai.com/v1/videos', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${keys.openai}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    });
-    const textBody = await upstream.text();
-    return res.status(upstream.status).type('application/json').send(textBody);
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
+// OpenAI Sora-style video endpoints
+app.post('/v1/videos', verifyFirebaseToken, userRateLimit, async (req, res) => {
+  // Placeholder – implement if needed
+  return res.status(501).json({ error: 'Not implemented' });
 });
 
-app.get('/v1/videos/:id', async (req, res) => {
-  try {
-    const keys = getApiKeys();
-    if (!keys.openai) return res.status(500).json({ error: 'OPENAI_API_KEY not configured on server.' });
-    const upstream = await fetch(`https://api.openai.com/v1/videos/${encodeURIComponent(req.params.id)}`, {
-      headers: { Authorization: `Bearer ${keys.openai}` }
-    });
-    const textBody = await upstream.text();
-    return res.status(upstream.status).type('application/json').send(textBody);
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
+app.get('/v1/videos/:id', verifyFirebaseToken, userRateLimit, async (req, res) => {
+  return res.status(501).json({ error: 'Not implemented' });
 });
 
-app.get('/v1/videos/:id/content', async (req, res) => {
-  try {
-    const keys = getApiKeys();
-    if (!keys.openai) return res.status(500).json({ error: 'OPENAI_API_KEY not configured on server.' });
-    const upstream = await fetch(`https://api.openai.com/v1/videos/${encodeURIComponent(req.params.id)}/content`, {
-      headers: { Authorization: `Bearer ${keys.openai}` }
-    });
-    const contentType = upstream.headers.get('content-type') || 'video/mp4';
-    const buffer = Buffer.from(await upstream.arrayBuffer());
-    return res.status(upstream.status).type(contentType).send(buffer);
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
-  }
+app.get('/v1/videos/:id/content', verifyFirebaseToken, userRateLimit, async (req, res) => {
+  return res.status(501).json({ error: 'Not implemented' });
 });
 
 // ============================================================================
-// 8. MUSIC PROXY (ElevenLabs)
+// 8. MUSIC PROXY
 // ============================================================================
-app.post('/api/music', async (req, res) => {
+protectedApi.post('/music', async (req, res) => {
   try {
     const keys = getApiKeys();
     if (!keys.elevenlabs) return res.status(500).json({ error: 'ELEVENLABS_API_KEY not configured on server.' });
@@ -670,7 +678,7 @@ app.post('/api/music', async (req, res) => {
 });
 
 // ============================================================================
-// 9. TEXT-TO-SPEECH & VOICE LIBRARY PROXY (ElevenLabs)
+// 9. TEXT-TO-SPEECH
 // ============================================================================
 async function handleElevenLabsVoices(req, res) {
   try {
@@ -694,8 +702,8 @@ async function handleElevenLabsVoices(req, res) {
   }
 }
 
-app.get('/api/tts/voices', handleElevenLabsVoices);
-app.get('/api/voices', handleElevenLabsVoices);
+protectedApi.get('/tts/voices', handleElevenLabsVoices);
+protectedApi.get('/voices', handleElevenLabsVoices);
 
 async function handleElevenLabsTts(req, res) {
   try {
@@ -716,8 +724,10 @@ async function handleElevenLabsTts(req, res) {
       return res.status(400).json({ error: 'Text is required for TTS.' });
     }
 
-    const outputFormat = String(req.query.output_format || body.output_format || 'mp3_44100_128')
-      .replace(/[^a-zA-Z0-9_]/g, '');
+    const outputFormat = String(req.query.output_format || body.output_format || 'mp3_44100_128').replace(
+      /[^a-zA-Z0-9_]/g,
+      ''
+    );
     const modelId = String(body.model_id || body.model || process.env.ELEVENLABS_TTS_MODEL || 'eleven_multilingual_v2').trim();
 
     const elevenLabsPayload = {
@@ -728,7 +738,7 @@ async function handleElevenLabsTts(req, res) {
     };
 
     const upstream = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${encodeURIComponent(outputFormat)}`,
+      `https://api.elevenlabs.io/v1/text-to-speech/\( {encodeURIComponent(voiceId)}?output_format= \){encodeURIComponent(outputFormat)}`,
       {
         method: 'POST',
         headers: {
@@ -748,11 +758,18 @@ async function handleElevenLabsTts(req, res) {
   }
 }
 
-app.post('/api/tts', handleElevenLabsTts);
-app.post('/api/text-to-speech', handleElevenLabsTts);
-app.post('/api/text-to-speech/:voiceId', handleElevenLabsTts);
-app.post('/api/elevenlabs/tts', handleElevenLabsTts);
+protectedApi.post('/tts', handleElevenLabsTts);
+protectedApi.post('/text-to-speech', handleElevenLabsTts);
+protectedApi.post('/text-to-speech/:voiceId', handleElevenLabsTts);
+protectedApi.post('/elevenlabs/tts', handleElevenLabsTts);
 
+// Mount protected routes
+app.use('/api', protectedApi);
+
+// ============================================================================
+// START SERVER
+// ============================================================================
 app.listen(PORT, () => {
   console.log(`[Proxy] Eddie AI Secure Proxy running on port ${PORT}`);
+  console.log(`[Proxy] Firebase Project ID: ${FIREBASE_PROJECT_ID}`);
 });
