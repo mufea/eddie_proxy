@@ -56,19 +56,16 @@ if (!admin.apps.length) {
 // MIDDLEWARE: Verify Firebase ID Token (strict)
 // ============================================================================
 async function verifyFirebaseToken(req, res, next) {
-  const authHeader = req.headers.authorization || '';
-  const token =
-    req.headers['x-firebase-auth'] ||
-    (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null);
+  // Hanya ambil dari X-Firebase-Auth, jangan fallback ke Authorization
+  const token = (req.headers['x-firebase-auth'] || '').trim();
 
-  if (!token) {
-    return res.status(401).json({ error: 'Missing Firebase ID token (X-Firebase-Auth)' });
+  if (!token || token === 'proxy_active') {
+    return res.status(401).json({ error: 'Missing or invalid Firebase ID token (X-Firebase-Auth)' });
   }
 
   try {
-    const decoded = await admin.auth().verifyIdToken(token, true); // checkRevoked = true
+    const decoded = await admin.auth().verifyIdToken(token, true);
 
-    // Extra strict checks (verifyIdToken already does most of this)
     if (decoded.aud !== FIREBASE_PROJECT_ID) {
       return res.status(401).json({ error: 'Invalid token audience' });
     }
@@ -85,6 +82,8 @@ async function verifyFirebaseToken(req, res, next) {
   } catch (err) {
     const code = err.code || 'unknown';
     console.warn(`[Auth] Token rejected (${code}):`, err.message);
+    // Optional debug (hapus setelah selesai):
+    // console.warn(`[Auth] Token preview:`, token.slice(0, 30) + '...');
     return res.status(401).json({ error: 'Invalid or expired Firebase token' });
   }
 }
