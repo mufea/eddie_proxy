@@ -497,10 +497,14 @@ protectedApi.post('/chat', async (req, res) => {
         model,
         messages,
         ...(typeof temperature === 'number' ? { temperature } : {}),
-        max_tokens: 4096
+        // OpenAI model baru butuh max_completion_tokens
+        ...(provider === 'openai'
+          ? { max_completion_tokens: 4096 }
+          : { max_tokens: 4096 })
       })
-    });
-
+    });  
+  })
+});
     const textBody = await upstream.text();
     return res.status(upstream.status).type('application/json').send(textBody);
   } catch (err) {
