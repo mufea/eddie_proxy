@@ -17,13 +17,35 @@ if (!FIREBASE_PROJECT_ID) {
   process.exit(1);
 }
 
+//if (!admin.apps.length) {
+//  try {
+//    admin.initializeApp({
+//      credential: admin.credential.applicationDefault(),
+//      projectId: FIREBASE_PROJECT_ID
+//    });
+//    console.log('[Firebase] Admin SDK initialized');
+//  } catch (err) {
+//    console.error('[Firebase] Failed to initialize Admin SDK:', err.message);
+//    process.exit(1);
+//  }
+//}
+
 if (!admin.apps.length) {
   try {
+    let credential;
+    if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+      // JSON string dari env
+      const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+      credential = admin.credential.cert(serviceAccount);
+    } else {
+      credential = admin.credential.applicationDefault();
+    }
+
     admin.initializeApp({
-      credential: admin.credential.applicationDefault(),
+      credential,
       projectId: FIREBASE_PROJECT_ID
     });
-    console.log('[Firebase] Admin SDK initialized');
+    console.log('[Firebase] Admin SDK initialized for project:', FIREBASE_PROJECT_ID);
   } catch (err) {
     console.error('[Firebase] Failed to initialize Admin SDK:', err.message);
     process.exit(1);
