@@ -503,8 +503,6 @@ protectedApi.post('/chat', async (req, res) => {
           : { max_tokens: 4096 })
       })
     });  
-  })
-});
     const textBody = await upstream.text();
     return res.status(upstream.status).type('application/json').send(textBody);
   } catch (err) {
