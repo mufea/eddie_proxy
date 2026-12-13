@@ -786,6 +786,77 @@ protectedApi.post('/text-to-speech', handleElevenLabsTts);
 protectedApi.post('/text-to-speech/:voiceId', handleElevenLabsTts);
 protectedApi.post('/elevenlabs/tts', handleElevenLabsTts);
 
+// ============================================================================
+// SEARCH PROXY (Brave Search)
+// ============================================================================
+protectedApi.post('/search', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const query = String(body.query || body.q || '').trim();
+    const maxResults = Math.min(Math.max(Number(body.maxResults || body.limit || 8), 1), 20);
+
+    if (!query) {
+      return res.status(400).json({ error: 'Query is required.' });
+    }
+
+    const BRAVE_API_KEY = process.env.BRAVE_SEARCH_API_KEY || '';
+    if (!BRAVE_API_KEY) {
+      return res.status(500).json({ error: 'BRAVE_SEARCH_API_KEY not configured on server.' });
+    }
+
+    const params = new URLSearchParams({
+      q: query,
+      count: String(maxResults),
+      // opsional: country, search_lang, freshness, dll
+      // country: 'US',
+      // search_lang: 'en',
+    });
+
+    const upstream = await fetch(`https://api.search.brave.com/res/v1/web/search?${params}`, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json',
+        'Accept-Encoding': 'gzip',
+        'X-Subscription-Token': BRAVE_API_KEY
+      }
+    });
+
+    if (!upstream.ok) {
+      const errText = await upstream.text().catch(() => '');
+      console.error('[Search] Brave error:', upstream.status, errText.slice(0, 300));
+      return res.status(upstream.status).json({
+        error: 'Search provider error',
+        details: errText.slice(0, 500)
+      });
+    }
+
+    const data = await upstream.json();
+    const webResults = data.web?.results || [];
+
+    const results = webResults.slice(0, maxResults).map((item) => ({
+      title: item.title || '',
+      url: item.url || '',
+      link: item.url || '',
+      snippet: item.description || '',
+      content: item.description || '',
+      description: item.description || '',
+      source: item.meta_url?.hostname || (item.url ? new URL(item.url).hostname : ''),
+      date: item.age || ''
+    }));
+
+    return res.json({
+      success: true,
+      query,
+      results,
+      items: results,
+      organic: results
+    });
+  } catch (err) {
+    console.error('[Search] Error:', err.message);
+    return res.status(500).json({ error: err.message || 'Search proxy error' });
+  }
+});
+
 // Mount protected routes
 app.use('/api', protectedApi);
 
