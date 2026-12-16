@@ -570,8 +570,8 @@ protectedApi.post('/image', async (req, res) => {
     const { provider: _p, model, ...falPayload } = req.body || {};
     const cleanModel = String(model || 'fal-ai/flux/schnell').replace(/^\/+|\/+$/g, '');
     const baseFal = falPayload.sync_mode ? 'https://fal.run' : 'https://queue.fal.run';
-
-    const upstream = await fetch(`\( {baseFal}/ \){cleanModel}`, {
+    
+    const upstream = await fetch(`${baseFal}/${cleanModel}`, {
       method: 'POST',
       headers: {
         Authorization: `Key ${keys.fal}`,
@@ -761,7 +761,7 @@ async function handleElevenLabsTts(req, res) {
     };
 
     const upstream = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/\( {encodeURIComponent(voiceId)}?output_format= \){encodeURIComponent(outputFormat)}`,
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=${encodeURIComponent(outputFormat)}`,
       {
         method: 'POST',
         headers: {
