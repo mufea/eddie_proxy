@@ -863,7 +863,7 @@ app.use('/api', protectedApi);
 // ============================================================================
 // START SERVER
 // ============================================================================
-app.listen(PORT, () => {
+app.listen(PORT, '0.0.0.0', () => {
   console.log(`[Proxy] Eddie AI Secure Proxy running on port ${PORT}`);
   console.log(`[Proxy] Firebase Project ID: ${FIREBASE_PROJECT_ID}`);
 });
